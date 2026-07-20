@@ -1,0 +1,13 @@
+{
+  "name": "boston-robot-control-poc",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Fail-closed MDK-style Boston Dynamics Spot control proof of concept",
+  "type": "commonjs",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test",
+    "demo": "node scripts/api-demo.js"
+  }
+}

@@ -1,0 +1,38 @@
+{
+  "$schema": "../references/mdk-worker-contract.schema.json",
+  "metadata": {
+    "provider": "boston-dynamics",
+    "deviceFamily": "robot",
+    "brand": "Boston Dynamics",
+    "modelsSupported": ["Spot"],
+    "overview": "Fail-closed Spot control contract. Mobility commands are accepted only from the Kernel controller after Gateway RBAC and approval. Unknown, stale, unsafe, or unavailable state prevents motion."
+  },
+  "capabilities": {
+    "telemetry": [
+      { "name": "pose", "type": "object", "unit": "m/rad", "handler": "src/telemetry/pose.js", "description": "2D body pose: x, y, heading." },
+      { "name": "velocity", "type": "object", "unit": "m/s", "handler": "src/telemetry/velocity.js", "description": "Current linear velocity." },
+      { "name": "battery_percent", "type": "number", "unit": "%", "handler": "src/telemetry/battery-percent.js", "description": "Battery charge percentage." },
+      { "name": "power_state", "type": "string", "handler": "src/telemetry/power-state.js", "description": "OFF, ON, or UNKNOWN." },
+      { "name": "health", "type": "string", "handler": "src/telemetry/health.js", "description": "OK, DEGRADED, or OFFLINE. Unknown state is unsafe." },
+      { "name": "estop_clear", "type": "boolean", "handler": "src/telemetry/estop-clear.js", "description": "Whether the robot software safety stop permits motor operation." },
+      { "name": "lease_valid", "type": "boolean", "handler": "src/telemetry/lease-valid.js", "description": "Whether the controller owns a current body lease." },
+      { "name": "active_command", "type": "object", "handler": "src/telemetry/active-command.js", "description": "Active command and its expiry, or null." },
+      { "name": "telemetry_age_ms", "type": "number", "unit": "ms", "handler": "src/telemetry/telemetry-age.js", "description": "Age of the last controller state update." }
+    ],
+    "commands": [
+      { "name": "moveTo", "handler": "src/commands/move-to.js", "description": "Move to a bounded 2D goal. Only Kernel may dispatch this command after approval.", "constraints": "Goal coordinates are within +/-10m, speed is 0.1-0.5m/s, and expiry is at most 10 seconds.", "params": [{ "name": "x", "type": "number", "min": -10, "max": 10 }, { "name": "y", "type": "number", "min": -10, "max": 10 }, { "name": "speed", "type": "number", "min": 0.1, "max": 0.5 }, { "name": "expiresInMs", "type": "number", "min": 100, "max": 10000 }] },
+      { "name": "stop", "handler": "src/commands/stop.js", "description": "Immediately stop mock movement.", "params": [] },
+      { "name": "stand", "handler": "src/commands/stand.js", "description": "Mark the mock motors ready after all safety checks pass.", "params": [] },
+      { "name": "sit", "handler": "src/commands/sit.js", "description": "Stop and sit the mock robot.", "params": [] }
+    ],
+    "health": { "supportedStates": ["OK", "DEGRADED", "OFFLINE"] },
+    "errors": {
+      "ERR_UNSAFE_STATE": "Robot safety, lease, freshness, or power state does not permit motion.",
+      "ERR_STALE_TELEMETRY": "Controller telemetry is stale; motion is denied.",
+      "ERR_KERNEL_UNAVAILABLE": "Kernel controller is unavailable; motion is denied.",
+      "ERR_COMMAND_EXPIRED": "The command expired before completion.",
+      "ERR_NOT_KERNEL": "Only the Kernel controller may dispatch robot commands.",
+      "ERR_INVALID_MOVE": "Move target, speed, or expiry is outside the allowed safety bounds."
+    }
+  }
+}

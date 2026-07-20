@@ -1,0 +1,5 @@
+{
+  "robot_viewer": ["robot:r"],
+  "robot_pilot": ["robot:r", "robot:submit"],
+  "robot_approver": ["robot:r", "robot:approve"]
+}
