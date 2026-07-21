@@ -8,15 +8,18 @@ mdk-ui dashboard -> real Gateway (OAuth + RBAC) -> real Kernel -> real WorkerRun
 ```
 
 See [HANDOFF.md](HANDOFF.md) for exactly what's real and verified vs. still open, and
-[ATTRIBUTION.md](ATTRIBUTION.md) for how this depends on the local `mdk-prv` checkout.
+[ATTRIBUTION.md](ATTRIBUTION.md) for how this depends on the `mdk-prv` submodule.
 
 ## Run it
 
-Requires Node ≥24, Python 3.9+, and a local checkout of `mdk-prv` as a sibling of this repo's
-parent directory (`../../mdk-prv` — see `package.json`'s `file:` dependencies).
+Requires Node ≥24 and Python 3.9+. `mdk-prv` is a git submodule pinned to a commit on
+`m4sterbunny/fork-mdk-prv`'s `feat/boston-dashboard-demo` branch (see `package.json`'s `file:`
+dependencies) — clone with `--recurse-submodules`, or run `git submodule update --init` after a
+plain clone.
 
 ```sh
-npm install                 # links @tetherto/mdk-worker/mdk/mdk-client to ../../mdk-prv
+git clone --recurse-submodules <this-repo>
+npm install                 # links @tetherto/mdk-worker/mdk/mdk-client to ./mdk-prv
 npm test                    # Node tests: plugin contract, fail-closed invariants, RBAC/Gateway
 npm run test:python         # Python tests: bosdyn-mock fail-closed invariants
 ```
@@ -45,16 +48,15 @@ Real Gateway (RBAC-gated, real OAuth pipeline) with the real Worker behind it �
 node gateway/host.js       # boots Kernel + Worker + Gateway on :3210
 ```
 
-Dashboard: scaffolded via `mdk-ui` inside the `mdk-prv` checkout, not this repo —
-`mdk-prv/ui/apps/boston-dashboard`. See that app's own `README.md`/`.env.example` for
-`npm run dev`.
+Dashboard: scaffolded via `mdk-ui` inside the `mdk-prv` submodule — `mdk-prv/ui/apps/boston-dashboard`.
+See that app's own `README.md`/`.env.example` for `npm run dev`.
 
 ## Roles and safety model
 
 `robot_viewer` reads state; `robot_pilot` submits a motion action; `robot_approver` votes on it —
 real MDK roles added to `mdk-prv`'s `auth.config.json.example`, not custom RBAC. Any
 `@tether.io` Google login auto-provisions as `robot_viewer` on first sign-in (see
-`AuthLib._autoProvisionByDomain` in the `mdk-prv` checkout).
+`AuthLib._autoProvisionByDomain` in the `mdk-prv` submodule).
 
 [`spot/mdk-contract.json`](spot/mdk-contract.json) declares robot telemetry and bounded commands
 using MDK's real Worker contract schema. Motion requires `OK` health, a clear e-stop, a valid

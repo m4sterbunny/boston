@@ -4,7 +4,7 @@
 
 This is no longer a standalone proof of concept. Every layer below is real MDK — the actual
 `WorkerRuntime`, the actual Kernel, the actual Gateway, the actual RBAC/OAuth pipeline, the actual
-`mdk-ui` toolkit — checked out locally at `../../mdk-prv` and depended on via `file:` links (see
+`mdk-ui` toolkit — pinned as a git submodule at `mdk-prv` and depended on via `file:` links (see
 `package.json`, `ATTRIBUTION.md`). Nothing here is a re-implementation of MDK concepts; the small
 amount of custom code that remains (`src/control-plane.js`, `src/server.js`, `src/mock-robot.js`,
 `web/index.html`) is the **original, now-superseded** in-memory proof and can be deleted once the
@@ -12,7 +12,7 @@ real stack fully replaces it (see "Retire the old POC" below).
 
 ### Verified, end to end, with real running processes
 
-1. **mdk-prv core** (`../../mdk-prv/backend/core/gateway`): added `robot_viewer`/`robot_pilot`/
+1. **mdk-prv core** (`mdk-prv/backend/core/gateway`): added `robot_viewer`/`robot_pilot`/
    `robot_approver` roles, a `robot` permission, and generic domain-based OAuth auto-provisioning
    (`autoProvisionDomains`) to `auth.config.json.example` + `workers/lib/auth.js`. 991 existing
    gateway unit tests plus 3 new ones pass.
