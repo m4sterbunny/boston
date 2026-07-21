@@ -82,6 +82,53 @@ class RobotSafetyStateTest(unittest.TestCase):
             s.move_to(1, 0, speed=0.3, expires_in_s=5)
         self.assertEqual(ctx.exception.code, 'ERR_UNSAFE_STATE')
 
+    def test_idle_ticking_does_not_go_stale(self):
+        # Regression: tick() used to only heartbeat while a command was
+        # active, so an idle robot's telemetry_age grew unbounded and the
+        # next write failed closed with ERR_STALE_TELEMETRY even though
+        # nothing was actually wrong (mirrors the same fix and the same
+        # empirical repro used on ../../src/mock-robot.js).
+        s = self.make_state()
+        for _ in range(40):
+            time.sleep(0.1)
+            s.tick(0.1)
+        s.stand()  # would raise ERR_STALE_TELEMETRY before the fix
+
+    def test_heading_interpolates_toward_goal_and_arrives(self):
+        s = self.make_state()
+        s.stand()
+        s.move_to(0, 0, speed=0.3, expires_in_s=5, heading=1.5707963267948966)  # turn left 90 deg in place
+        for _ in range(40):
+            time.sleep(0.1)
+            s.tick(0.1)
+        self.assertIsNone(s.active_command)
+        self.assertEqual(s.last_stop_reason, 'arrived')
+        self.assertAlmostEqual(s.pose['heading'], 1.5707963267948966, places=2)
+        self.assertAlmostEqual(s.pose['x'], 0.0, places=2)
+        self.assertAlmostEqual(s.pose['y'], 0.0, places=2)
+
+    def test_reset_restores_ready_to_drive_defaults(self):
+        s = self.make_state()
+        s.stand()
+        s.move_to(3, 0, speed=0.3, expires_in_s=5)
+        s.battery_percent = 12.0
+        s.estop_clear = False
+        lease_epoch_before = s.lease_epoch
+
+        s.reset()
+
+        self.assertEqual(s.pose, {'x': 0.0, 'y': 0.0, 'heading': 0.0})
+        self.assertEqual(s.velocity, {'x': 0.0, 'y': 0.0})
+        self.assertIsNone(s.active_command)
+        self.assertTrue(s.seated)
+        self.assertTrue(s.estop_clear)
+        self.assertTrue(s.motor_power_on)
+        self.assertEqual(s.battery_percent, 100.0)
+        # Reset is administrative, not a full factory wipe - the sidecar's
+        # already-acquired lease must survive a reset (see state.py's reset()
+        # docstring comment), unlike battery/pose/faults which do get wiped.
+        self.assertEqual(s.lease_epoch, lease_epoch_before)
+
 
 if __name__ == '__main__':
     unittest.main()

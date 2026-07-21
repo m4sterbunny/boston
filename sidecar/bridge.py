@@ -14,10 +14,19 @@ from spot_adapter import AdapterConfig, SafetyError, SpotAdapter
 adapter = SpotAdapter(AdapterConfig(
     hostname=os.environ.get('SPOT_HOST', '127.0.0.1'),
     port=int(os.environ.get('SPOT_PORT', '4443')),
+    admin_port=int(os.environ.get('SPOT_ADMIN_PORT', '4444')),
     physical_motion_enabled=os.environ.get('SPOT_PHYSICAL_MOTION_ENABLED', 'false').lower() == 'true',
 ))
 
-_ROUTES = {'/v1/move-to': 'moveTo', '/v1/stop': 'stop', '/v1/stand': 'stand', '/v1/sit': 'sit'}
+_ROUTES = {
+    '/v1/move-to': 'moveTo', '/v1/stop': 'stop', '/v1/stand': 'stand', '/v1/sit': 'sit',
+    '/v1/pause': 'pause', '/v1/resume': 'resume', '/v1/reset': 'reset',
+}
+# stop/pause/resume/reset are standalone SpotAdapter methods (no params, and
+# reset() deliberately bypasses establish_control's lease gate - it's
+# administrative, not a motion command); moveTo is the only one routed
+# through dispatch_bounded_command's param validation.
+_DIRECT_METHODS = {'stop', 'pause', 'resume', 'reset'}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -50,7 +59,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(404, {'ok': False, 'error': 'ERR_NOT_FOUND'})
         try:
             params = self._read_body()
-            result = adapter.stop() if name == 'stop' else adapter.dispatch_bounded_command(name, params)
+            result = getattr(adapter, name)() if name in _DIRECT_METHODS else adapter.dispatch_bounded_command(name, params)
             return self._send(200, result)
         except SafetyError as err:
             return self._send(409, {'ok': False, 'error': err.code})

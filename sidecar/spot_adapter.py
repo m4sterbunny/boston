@@ -18,10 +18,13 @@ comms loss, expired command, and safe-stop behavior.
 import math
 import os
 import time
+import urllib.request
 from dataclasses import dataclass, field
 
 import bosdyn.client
+from bosdyn.api import geometry_pb2
 from bosdyn.api.robot_state_pb2 import PowerState
+from bosdyn.api.spot import robot_command_pb2 as spot_command_pb2
 from bosdyn.client.exceptions import RpcError, UnableToConnectToRobotError
 from bosdyn.client.lease import LeaseClient, LeaseKeepAlive
 from bosdyn.client.frame_helpers import BODY_FRAME_NAME, ODOM_FRAME_NAME, get_a_tform_b
@@ -31,8 +34,7 @@ from bosdyn.client.robot_state import RobotStateClient
 _DEFAULT_CERT_PATH = os.path.join(
     os.path.dirname(__file__), '..', 'spot', 'bosdyn-mock', 'certs', 'mock-robot-cert.pem')
 
-_MOVE_SPEED_MPS = 0.4
-_MOVE_EXPIRY_S = 10.0
+_DEFAULT_ANGULAR_SPEED = 0.5
 _MOTOR_POWER_STATE_NAMES = {
     PowerState.STATE_ON: 'ON',
     PowerState.STATE_OFF: 'OFF',
@@ -52,6 +54,10 @@ class SafetyError(Exception):
 class AdapterConfig:
     hostname: str = '127.0.0.1'
     port: int = 4443
+    # Non-bosdyn admin HTTP port on the mock (see spot/bosdyn-mock/server.py's
+    # _start_admin_server) - only ever used by reset(), and only against the
+    # mock; real Spot has no equivalent endpoint.
+    admin_port: int = 4444
     username: str = field(default_factory=lambda: os.environ.get('SPOT_USERNAME', 'operator'))
     password: str = field(default_factory=lambda: os.environ.get('SPOT_PASSWORD', 'demo-password'))
     cert_path: str = _DEFAULT_CERT_PATH
@@ -67,7 +73,9 @@ class SpotAdapter:
         self._state_client = None
         self._command_client = None
         self._seated = True
-        self._active_command = None  # {'x','y','speed','expires_at'}
+        self._active_command = None  # {'x','y','heading','speed','angular_speed','expires_at'}
+        self._paused = False
+        self._paused_at = None
         self._last_state_at = None
 
     def _is_mock_target(self):
@@ -109,7 +117,10 @@ class SpotAdapter:
         velocity = rs.kinematic_state.velocity_of_body_in_odom.linear
 
         active = self._active_command
-        if active and time.monotonic() >= active['expires_at']:
+        # A pause must never itself look like a timeout - mirrors
+        # RobotSafetyState.enforce_fail_closed's paused-skips-expiry rule in
+        # ../spot/bosdyn-mock/state.py.
+        if active and not self._paused and time.monotonic() >= active['expires_at']:
             active = self._active_command = None
 
         return {
@@ -122,6 +133,7 @@ class SpotAdapter:
             'lease_valid': self._lease_keep_alive is not None,
             'seated': self._seated,
             'active_command': active,
+            'paused': self._paused,
             # Every read is a live RPC (no local caching), so freshness is
             # just this round trip's cost, not a staleness risk to fail on.
             'telemetry_age_ms': (self._last_state_at - fetch_started_at) * 1000,
@@ -146,15 +158,104 @@ class SpotAdapter:
             self._active_command = None
         elif name == 'moveTo':
             x, y = params.get('x'), params.get('y')
+            speed, expires_in_ms = params.get('speed'), params.get('expiresInMs')
             if x is None or y is None or abs(x) > 10 or abs(y) > 10:
                 raise SafetyError('ERR_INVALID_MOVE')
+            if speed is None or not (0.1 <= speed <= 0.5):
+                raise SafetyError('ERR_INVALID_MOVE')
+            if expires_in_ms is None or not (100 <= expires_in_ms <= 10000):
+                raise SafetyError('ERR_INVALID_MOVE')
+            angular_speed = params.get('angularSpeed', _DEFAULT_ANGULAR_SPEED)
+            if not (0.1 <= angular_speed <= 1.0):
+                raise SafetyError('ERR_INVALID_MOVE')
+            # heading is optional - "keep the current heading" means asking
+            # the robot what that is, since (unlike the JS/Python mocks'
+            # in-process state) this adapter doesn't cache pose locally.
+            heading = params.get('heading')
+            if heading is None:
+                heading = self.read_state()['pose']['heading']
+            # A real caller controls trajectory speed via MobilityParams'
+            # optional vel_limit - not a mock-only convenience, this is how
+            # speed/angular_speed genuinely reach a real Spot too.
+            mobility_params = spot_command_pb2.MobilityParams(
+                vel_limit=geometry_pb2.SE2VelocityLimit(
+                    max_vel=geometry_pb2.SE2Velocity(
+                        linear=geometry_pb2.Vec2(x=speed, y=0.0),
+                        angular=angular_speed,
+                    )
+                )
+            )
             cmd = RobotCommandBuilder.synchro_se2_trajectory_point_command(
-                goal_x=x, goal_y=y, goal_heading=0.0, frame_name='odom')
+                goal_x=x, goal_y=y, goal_heading=heading, frame_name='odom', params=mobility_params)
             self._command_client.robot_command(cmd)
-            self._active_command = {'x': x, 'y': y, 'expires_at': time.monotonic() + _MOVE_EXPIRY_S}
+            self._active_command = {
+                'x': x, 'y': y, 'heading': heading, 'speed': speed, 'angular_speed': angular_speed,
+                'expires_at': time.monotonic() + expires_in_ms / 1000.0,
+            }
         else:
             raise SafetyError(f'ERR_UNKNOWN_COMMAND: {name}')
 
+        return self.read_state()
+
+    def pause(self):
+        # Real stop_command RPC (halts in place), but - unlike stop() -
+        # keeps _active_command so resume() knows what to continue toward.
+        # No real Spot RPC represents "pause a trajectory"; this bookkeeping
+        # lives here in the sidecar rather than as protocol fiction on the
+        # mock (see spot/bosdyn-mock/server.py's module docstring for the
+        # same scoping philosophy applied to Estop/Power).
+        if self._active_command is None:
+            raise SafetyError('ERR_NO_ACTIVE_COMMAND')
+        if self._paused:
+            return self.read_state()
+        self.establish_control()
+        self._command_client.robot_command(RobotCommandBuilder.stop_command())
+        self._paused = True
+        self._paused_at = time.monotonic()
+        return self.read_state()
+
+    def resume(self):
+        # Re-issues a fresh, real se2_trajectory_request toward the
+        # remembered goal - genuinely correct real-Spot behavior since SE2
+        # trajectory goals are absolute-frame ('odom'), not relative to
+        # wherever the robot paused. Shifts expiry forward by exactly how
+        # long the pause lasted.
+        if not self._paused:
+            raise SafetyError('ERR_NOT_PAUSED')
+        self.establish_control()
+        active = self._active_command
+        mobility_params = spot_command_pb2.MobilityParams(
+            vel_limit=geometry_pb2.SE2VelocityLimit(
+                max_vel=geometry_pb2.SE2Velocity(
+                    linear=geometry_pb2.Vec2(x=active['speed'], y=0.0),
+                    angular=active['angular_speed'],
+                )
+            )
+        )
+        cmd = RobotCommandBuilder.synchro_se2_trajectory_point_command(
+            goal_x=active['x'], goal_y=active['y'], goal_heading=active['heading'], frame_name='odom',
+            params=mobility_params)
+        self._command_client.robot_command(cmd)
+        active['expires_at'] += time.monotonic() - self._paused_at
+        self._paused = False
+        self._paused_at = None
+        return self.read_state()
+
+    def reset(self):
+        # Administrative, not a motion command; has zero real-Spot
+        # equivalent, so it's only ever valid against the mock's own
+        # non-bosdyn admin HTTP endpoint (spot/bosdyn-mock/server.py) - never
+        # silently faked against real hardware.
+        if not self._is_mock_target():
+            raise SafetyError('ERR_RESET_NOT_SUPPORTED')
+        url = f'http://{self.config.hostname}:{self.config.admin_port}/admin/reset'
+        request = urllib.request.Request(url, data=b'{}', method='POST', headers={'content-type': 'application/json'})
+        with urllib.request.urlopen(request, timeout=5) as response:
+            response.read()
+        self._seated = True
+        self._active_command = None
+        self._paused = False
+        self._paused_at = None
         return self.read_state()
 
     def stop(self):
@@ -165,6 +266,8 @@ class SpotAdapter:
             self.establish_control()
             self._command_client.robot_command(RobotCommandBuilder.stop_command())
             self._active_command = None
+            self._paused = False
+            self._paused_at = None
             return self.read_state()
         except (UnableToConnectToRobotError, RpcError) as err:
             return {'ok': False, 'error': str(err)}
