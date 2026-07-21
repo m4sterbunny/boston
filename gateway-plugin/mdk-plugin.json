@@ -1,0 +1,27 @@
+{
+  "name": "@tetherto/mdk-plugin-boston-robot",
+  "version": "0.1.0",
+  "description": "Boston robot demo: read-only Gateway route over the real Spot Worker's telemetry. Motion is submitted and approved through MDK's built-in approval-gated /auth/actions surface, not a custom route - see docs/guides/gateway/write-actions.md.",
+  "routes": [
+    {
+      "id": "robot.state",
+      "handler": "./controllers/robot-state.js",
+      "auth": true,
+      "http": {
+        "method": "GET",
+        "path": "/api/robot/state",
+        "responses": {
+          "200": {
+            "description": "Live Spot telemetry: pose, battery, health, e-stop, lease, active command.",
+            "content": { "application/json": { "schema": { "type": "object" } } }
+          },
+          "400": { "description": "MDK client unavailable." }
+        }
+      },
+      "description": "Pulls the registered Spot Worker's telemetry via the MDK protocol client. Any authenticated caller may read state (no permissions array - matches the existing site-hashrate plugin convention, since Gateway's capCheck always requires generic write capability whenever a permissions array is declared, even for a read-only route); only actions:w + robot:w callers may submit or vote on motion (enforced by Kernel's action-approver flow, not this route).",
+      "constraints": ["Requires the MDK client to be connected to a Kernel instance with the spot-1 Worker registered."],
+      "errors": ["ERR_MDK_CLIENT_UNAVAILABLE", "ERR_DEVICE_NOT_FOUND"],
+      "safety": "read-only"
+    }
+  ]
+}

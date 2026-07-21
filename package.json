@@ -4,10 +4,20 @@
   "private": true,
   "description": "Fail-closed MDK-style Boston Dynamics Spot control proof of concept",
   "type": "commonjs",
-  "engines": { "node": ">=20" },
+  "engines": { "node": ">=24" },
   "scripts": {
     "start": "node src/server.js",
     "test": "node --test",
-    "demo": "node scripts/api-demo.js"
+    "test:python": "cd spot/bosdyn-mock/tests && python3 -m unittest test_state -v",
+    "demo": "node scripts/api-demo.js",
+    "mock": "node spot/mock/server.js",
+    "worker:live": "node spot/host/run-live.js",
+    "bosdyn-mock": "python3 spot/bosdyn-mock/server.py",
+    "sidecar": "cd sidecar && python3 bridge.py"
+  },
+  "dependencies": {
+    "@tetherto/mdk": "file:../../mdk-prv/backend/core/mdk",
+    "@tetherto/mdk-client": "file:../../mdk-prv/backend/core/client",
+    "@tetherto/mdk-worker": "file:../../mdk-prv/backend/core/mdk-worker"
   }
 }
