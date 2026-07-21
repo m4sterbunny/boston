@@ -1,0 +1,4 @@
+[submodule "mdk-prv"]
+	path = mdk-prv
+	url = git@github.com:m4sterbunny/fork-mdk-prv.git
+	branch = feat/boston-dashboard-demo

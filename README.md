@@ -1,50 +1,75 @@
-# Boston Robot Control Proof of Concept
+# Boston Robot Control on real MDK
 
-This standalone proof demonstrates an MDK-style, fail-closed control path for a moving Boston Dynamics Spot-like robot:
+MDK controlling a Boston-Dynamics-Spot-like robot through a fail-closed, approval-gated control
+path — built on the real MDK stack (Worker/Kernel/Gateway/RBAC/dashboard), not a simulation of it:
 
 ```
-dashboard / API -> Gateway (JWT/RBAC + approval) -> Kernel controller -> Worker -> mock robot / Spot adapter
+mdk-ui dashboard -> real Gateway (OAuth + RBAC) -> real Kernel -> real WorkerRuntime -> sidecar (real bosdyn-client SDK) -> bosdyn-protocol mock / real Spot
 ```
 
-The Gateway is the only public command entry point. Kernel is the only caller accepted by the Worker. Any unknown, stale, malformed, unsafe, unauthorised, or disconnected condition rejects movement; active mock movement stops on safety loss or command expiry.
+See [HANDOFF.md](HANDOFF.md) for exactly what's real and verified vs. still open, and
+[ATTRIBUTION.md](ATTRIBUTION.md) for how this depends on the `mdk-prv` submodule.
 
-## Run
+## Run it
 
-Requires Node 20 or later; no package installation is needed.
+Requires Node ≥24 and Python 3.9+. `mdk-prv` is a git submodule pinned to a commit on
+`m4sterbunny/fork-mdk-prv`'s `feat/boston-dashboard-demo` branch (see `package.json`'s `file:`
+dependencies) — clone with `--recurse-submodules`, or run `git submodule update --init` after a
+plain clone.
 
 ```sh
-npm start
-# in another terminal
-npm run demo
+git clone --recurse-submodules <this-repo>
+npm install                 # links @tetherto/mdk-worker/mdk/mdk-client to ./mdk-prv
+npm test                    # Node tests: plugin contract, fail-closed invariants, RBAC/Gateway
+npm run test:python         # Python tests: bosdyn-mock fail-closed invariants
 ```
 
-Open `http://127.0.0.1:3210` to use the dashboard. Development tokens are `viewer-demo`, `pilot-demo`, and `approver-demo`; they map to the three RBAC roles and are intentionally not a production authentication mechanism.
+Real Worker registered with a real Kernel, telemetry pulled through the real client:
 
 ```sh
-npm test
+npm run worker:live
 ```
 
-## Contract and safety model
+Real bosdyn protocol stack (mock Spot + real `bosdyn-client` sidecar), then the Node Worker pointed
+at it instead of the plain JS mock:
 
-[`spot/mdk-contract.json`](spot/mdk-contract.json) declares robot telemetry and bounded commands. The mock refuses direct Gateway callers and accepts only `kernel`; Gateway queues pilot requests, and an approver must release each action before Kernel dispatches it.
+```sh
+python3 -m venv sidecar/.venv && source sidecar/.venv/bin/activate
+pip install -r sidecar/requirements.txt
+npm run bosdyn-mock &                                    # real gRPC Auth/Lease/RobotState/RobotCommand
+npm run sidecar &                                         # real bosdyn-client, HTTP bridge on :4210
+SPOT_BACKEND=sidecar SPOT_BASE_URL=http://127.0.0.1:4210 node spot/host/run-live.js
+```
 
-Motion requires `OK` health, a clear E-stop, a valid lease, motor power, fresh telemetry, Kernel availability, and a live non-expired command. Gateway re-checks safety immediately before dispatch and never retries an uncertain motion request.
+Real Gateway (RBAC-gated, real OAuth pipeline) with the real Worker behind it — see
+`tests/gateway-integration.test.js` for how to mint a local test token without live Google OAuth:
+
+```sh
+node gateway/host.js       # boots Kernel + Worker + Gateway on :3210
+```
+
+Dashboard: scaffolded via `mdk-ui` inside the `mdk-prv` submodule — `mdk-prv/ui/apps/boston-dashboard`.
+See that app's own `README.md`/`.env.example` for `npm run dev`.
+
+## Roles and safety model
+
+`robot_viewer` reads state; `robot_pilot` submits a motion action; `robot_approver` votes on it —
+real MDK roles added to `mdk-prv`'s `auth.config.json.example`, not custom RBAC. Any
+`@tether.io` Google login auto-provisions as `robot_viewer` on first sign-in (see
+`AuthLib._autoProvisionByDomain` in the `mdk-prv` submodule).
+
+[`spot/mdk-contract.json`](spot/mdk-contract.json) declares robot telemetry and bounded commands
+using MDK's real Worker contract schema. Motion requires `OK` health, a clear e-stop, a valid
+lease, motor power, and a live non-expired command — enforced in `spot/bosdyn-mock/state.py`
+(mock) and mirrored by the real `bosdyn-client` sidecar once pointed at real hardware. The Worker
+never accepts a caller other than Kernel; Gateway re-checks safety at dispatch and never retries an
+uncertain motion write.
 
 ## Physical Spot target
 
-[`sidecar/spot_adapter.py`](sidecar/spot_adapter.py) is a deliberately disabled SDK boundary, not a robot controller. Before physical movement is enabled, provide a compatible SDK target, credentials, network access, a trained on-site safety operator, a verified E-stop, a valid body lease, and a supervised low-speed acceptance test. The sidecar—not the browser or Gateway—must own SDK authentication, time synchronization, lease retention, E-stop readiness, bounded command execution, and safe stop behavior.
-
-## Repository setup
-
-The repository is initialized with `origin` set to `git@github.com:m4sterbunny/boston.git`. MDK source attribution and the copied schema are recorded in [ATTRIBUTION.md](ATTRIBUTION.md).
-
-For a precise implementation status and the remaining MDK integration work, see [HANDOFF.md](HANDOFF.md).
-
-## Implemented plan
-
-- **Repository setup:** a standalone Node project, MDK contract schema reference, explicit attribution, a robot-specific Worker contract, mock, API demo, and browser dashboard live in this repository.
-- **Control path:** the Gateway validates role and approval, Kernel alone invokes Worker commands, and the Worker rejects every caller other than Kernel. No browser route or API route dispatches movement directly.
-- **Roles:** `robot_viewer` reads state; `robot_pilot` submits an action; `robot_approver` approves or rejects it.
-- **Fail-closed behavior:** missing Kernel, stale telemetry, invalid lease, active E-stop, non-OK health, motor-power loss, malformed movement parameters, direct caller, and command expiry all block or stop motion.
-- **Verification:** unit tests cover RBAC, approval, Kernel-only routing, stale telemetry, Kernel loss, direct-call rejection, and expiry. The local API demo covers viewer read, pilot submission, approval, and movement dispatch.
-- **Physical target:** the Python sidecar remains disabled. Enable physical movement only after the supervised safety and access gates in the section above are complete.
+[`sidecar/spot_adapter.py`](sidecar/spot_adapter.py) is a real `bosdyn-client` SDK boundary, not a
+disabled stub — but `physical_motion_enabled` still gates all motion against any non-mock hostname.
+Before enabling it: a compatible SDK target, credentials, network access, a trained on-site safety
+operator, a verified e-stop, a valid body lease, and a supervised low-speed acceptance test are all
+still required, exactly as originally scoped. Retargeting the sidecar at real hardware is a
+hostname/credential/cert change only — the code itself does not change.
