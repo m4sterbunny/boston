@@ -12,11 +12,21 @@ This project integrates with the real MDK stack via a git submodule at `mdk-prv`
   `@tetherto/mdk-worker`'s `WorkerRuntime`/`loadPlugin` — not a copied schema.
 - `gateway-plugin/` follows the real Gateway route-plugin manifest format from
   `mdk-prv/backend/core/plugins/site-hashrate` and `examples/backend/mdk-plugin-e2e/gateway-plugin`.
-- `ui/apps/boston-dashboard` (inside the `mdk-prv` submodule, not committed to this repo) was
-  scaffolded with `mdk-prv/ui`'s own `mdk-ui-cli` (`mdk-ui create --template mdk-ui-shell`), and its
-  `Robot` page uses new hooks/factories added directly to `@tetherto/mdk-ui-foundation` and
-  `@tetherto/mdk-react-adapter` in that submodule (see the `feat/boston-dashboard-demo` commit on
-  `fork-mdk-prv`, not this repo's history).
+- `ui/apps/boston-dashboard` (inside the `mdk-prv` submodule, not committed to this repo —
+  submodules are pointers, not copies, so this app's source only exists in `fork-mdk-prv`'s own
+  history) was scaffolded with `mdk-prv/ui`'s own `mdk-ui-cli` (`mdk-ui create --template
+  mdk-ui-shell`). Its `Robot` page uses new hooks/factories added directly to
+  `@tetherto/mdk-ui-foundation` and `@tetherto/mdk-react-adapter` in that submodule, across two
+  commits on `fork-mdk-prv`'s `feat/boston-dashboard-demo` branch: `17a4399e` (the scaffold plus
+  read-only telemetry via `robotStateQuery`/`useRobotState`) and `1e7e718b` (the demo write path and
+  chat — `useRobotDemoControls`/`useRobotChat` and the `robot/` devkit components). Both are pushed,
+  and `mdk-prv`'s checked-out commit in this repo is pinned to the latter — this is what makes
+  `git clone --recurse-submodules` reproduce the dashboard in full rather than a stale subset of it.
+  (This pairing is easy to get wrong in the other direction: submodule-side edits made while working
+  locally don't exist anywhere else until they're committed *and pushed* inside `mdk-prv` — a clean
+  `git status` in this outer repo only means the pointer moved, not that the pointed-to commit
+  contains everything the working tree had. Verify with `git -C mdk-prv status` before assuming the
+  dashboard is shareable.)
 - `mdk-prv/backend/core/gateway` itself gained a small, generic addition as part of this project:
   domain-based OAuth auto-provisioning (`autoProvisionDomains` in `auth.config.json.example`,
   `AuthLib._autoProvisionByDomain` in `workers/lib/auth.js`) and the `robot_viewer`/`robot_pilot`/

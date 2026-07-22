@@ -6,9 +6,14 @@ This is no longer a standalone proof of concept. Every layer below is real MDK �
 `WorkerRuntime`, the actual Kernel, the actual Gateway, the actual RBAC/OAuth pipeline, the actual
 `mdk-ui` toolkit — pinned as a git submodule at `mdk-prv` and depended on via `file:` links (see
 `package.json`, `ATTRIBUTION.md`). Nothing here is a re-implementation of MDK concepts; the small
-amount of custom code that remains (`src/control-plane.js`, `src/server.js`, `src/mock-robot.js`,
-`web/index.html`) is the **original, now-superseded** in-memory proof and can be deleted once the
-real stack fully replaces it (see "Retire the old POC" below).
+amount of custom code that remains (`src/control-plane.js`, `src/server.js`, `web/index.html`) is
+the **original, now-superseded** in-memory proof and can be deleted once the real stack fully
+replaces it (see "Retire the old POC" below). `src/mock-robot.js` lives in the same directory but is
+*not* part of that superseded code: its `MockRobot` class is also `require`d by
+`spot/mock/server.js`, the vendor-mock device backend `spot/host/run-live.js` and `gateway/host.js`
+boot by default (`SPOT_BACKEND=mock`) ahead of the real stack — i.e. it's the default backend behind
+the "real dashboard" and "real Gateway" bullets below, and just gained pause/resume/reset support
+for the demo controls described in bullet 6.
 
 ### Verified, end to end, with real running processes
 
@@ -62,7 +67,26 @@ real stack fully replaces it (see "Retire the old POC" below).
    `ip: '::1'` (or navigate the dashboard via `127.0.0.1` if the dev server is actually listening on
    that interface — this one wasn't) to match what the backend will actually see.
 
+6. **Demo-only write path + chat, on top of the dashboard above** (`gateway-plugin/mdk-plugin.json`'s
+   `robot.demo.*` routes; `Robot.tsx`'s pause/resume/cancel/reset controls and chat box): dispatches
+   straight to the directly-connected mock device via the same `spot/plugin/src/commands/*.js`
+   handlers the real Worker uses, **deliberately bypassing Kernel's ActionsService/approval-vote
+   flow entirely** — a second, separate write path, not a fix for the gap described below. It still
+   requires the same `robot:w` capability `robot_pilot`/`robot_approver` carry, so RBAC is real even
+   though the approval workflow isn't in the loop. `command`/`pause`/`resume`/`cancel`/`reset` are
+   integration-tested end to end through the real Gateway/Kernel/vendor-mock chain
+   (`tests/gateway-integration.test.js`; all 13 Node tests pass). Chat
+   (`robot.demo.chat.start`/`.events`) fires a `@anthropic-ai/claude-agent-sdk` run
+   (`gateway-plugin/lib/agent-tools.js`) that translates a natural-language prompt into the same
+   tool calls, requires `ANTHROPIC_API_KEY` in the Gateway process's environment, and — unlike
+   everything else in this section — is **not** covered by an automated test or a Playwright pass:
+   it's wired and typechecks, but hasn't been separately browser-verified.
+
 ### Known, documented gap: write-action dispatch
+
+This is about the *real* approval-gated write path only — the demo-only `robot.demo.*` dispatch in
+#6 above reaches the mock robot today and is unaffected by the gap described here, because it
+skips this bridge entirely rather than fixing it.
 
 `/auth/actions/voting` and `.../vote` go through Gateway's legacy `dataProxy`/`net_r0` RPC bridge
 (`mdk-prv/backend/core/gateway/workers/lib/data.proxy.js`), which is **always** in "RPC mode"
@@ -106,12 +130,15 @@ loss, expired command, safe stop) and a trained on-site operator, exactly as ori
 
 1. **Wire the legacy net-RPC bridge** so approved actions actually dispatch (see above) — the
    bigger, separate piece of infrastructure this pass didn't attempt.
-2. **Write/approve UI.** The dashboard's `Robot` page is deliberately read-only for now — wiring
+2. **Write/approve UI, for the real approval flow.** The `Robot` page now has write controls, but
+   only through the demo-only dispatch path (see #6 above) — the real approval flow's
    `useDeviceAction`/`useSubmitPendingActions`/`useVoteOnAction` and the shared `ActionsSidebar` (no
-   new UI pattern needed; Pool Manager already uses exactly this) only makes sense once #1 is done,
-   otherwise the UI would let a pilot submit an action that can never actually complete.
-3. **Retire the old POC.** `src/control-plane.js`, `src/server.js`, `src/mock-robot.js`,
-   `web/index.html`, `config/roles.json`, and `scripts/api-demo.js` are the original in-memory
-   proof and are superseded by the real stack above. `tests/control-plane.test.js` still covers
-   useful fail-closed invariants worth preserving (port them to exercise the real `RobotSafetyState`
-   / bosdyn-mock stack instead) before deleting the rest.
+   new UI pattern needed; Pool Manager already uses exactly this) are still unwired, and only make
+   sense once #1 is done, otherwise the UI would let a pilot submit an action that can never
+   actually complete.
+3. **Retire the old POC.** `src/control-plane.js`, `src/server.js`, `web/index.html`,
+   `config/roles.json`, and `scripts/api-demo.js` are the original in-memory proof and are
+   superseded by the real stack above — `src/mock-robot.js` is **not** in this list; it's the live
+   default device backend (see "Current state" above) and should stay. `tests/control-plane.test.js`
+   still covers useful fail-closed invariants worth preserving (port them to exercise the real
+   `RobotSafetyState`/bosdyn-mock stack instead) before deleting the rest.
