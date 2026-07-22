@@ -1,6 +1,6 @@
 'use strict'
 
-const { createRun, appendEvent, markDone } = require('../lib/chat-runs')
+const { createRun, appendEvent, markDone, getController } = require('../lib/chat-runs')
 const { buildAgentToolsServer } = require('../lib/agent-tools')
 const SYSTEM_PROMPT = require('../lib/agent-system-prompt')
 
@@ -42,6 +42,13 @@ function normalizeUser (message) {
 // rather than a raw stream - the plugin system has no reply access to stream
 // through).
 async function runAgent (runId, prompt) {
+  // The SDK's terminal `result` message mirrors the last assistant text
+  // block verbatim as a convenience field, so appending both unconditionally
+  // showed the same closing paragraph twice in the log. Tracking the last
+  // assistant text lets the `result` handler skip re-appending it when it's
+  // just that same text again.
+  let lastAssistantText = null
+
   try {
     const { query } = await import('@anthropic-ai/claude-agent-sdk')
     const server = await buildAgentToolsServer()
@@ -54,21 +61,31 @@ async function runAgent (runId, prompt) {
         allowedTools: ALLOWED_TOOLS,
         tools: [],
         permissionMode: 'dontAsk',
+        abortController: getController(runId),
       },
     })
 
     for await (const message of stream) {
       if (message.type === 'assistant') {
-        for (const event of normalizeAssistant(message.message)) appendEvent(runId, event)
+        for (const event of normalizeAssistant(message.message)) {
+          appendEvent(runId, event)
+          if (event.type === 'text') lastAssistantText = event.text
+        }
       } else if (message.type === 'user') {
         for (const event of normalizeUser(message.message)) appendEvent(runId, event)
       } else if (message.type === 'result') {
-        if (message.subtype === 'success') appendEvent(runId, { type: 'result', text: message.result })
-        else appendEvent(runId, { type: 'error', message: (message.errors && message.errors.join('; ')) || 'Agent run failed' })
+        if (message.subtype === 'success') {
+          if (message.result !== lastAssistantText) appendEvent(runId, { type: 'result', text: message.result })
+        } else {
+          appendEvent(runId, { type: 'error', message: (message.errors && message.errors.join('; ')) || 'Agent run failed' })
+        }
       }
     }
   } catch (err) {
-    appendEvent(runId, { type: 'error', message: err.message || String(err) })
+    // cancelActiveRun() (see chat-runs.js) already appends "Cancelled by
+    // operator." at the moment of cancellation, so skip logging a second,
+    // redundant event for the abort this call triggered.
+    if (!(err && err.name === 'AbortError')) appendEvent(runId, { type: 'error', message: err.message || String(err) })
   } finally {
     markDone(runId)
   }
