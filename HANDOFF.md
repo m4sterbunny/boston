@@ -2,7 +2,7 @@
 
 ## Current state
 
-This is no longer a standalone proof of concept. Every layer below is real MDK — the actual
+This demo is real MDK — the actual
 `WorkerRuntime`, the actual Kernel, the actual Gateway, the actual RBAC/OAuth pipeline, the actual
 `mdk-ui` toolkit — pinned as a git submodule at `mdk-prv` and depended on via `file:` links (see
 `package.json`, `ATTRIBUTION.md`). Nothing here is a re-implementation of MDK concepts; the small
@@ -78,9 +78,19 @@ for the demo controls described in bullet 6.
    (`tests/gateway-integration.test.js`; all 13 Node tests pass). Chat
    (`robot.demo.chat.start`/`.events`) fires a `@anthropic-ai/claude-agent-sdk` run
    (`gateway-plugin/lib/agent-tools.js`) that translates a natural-language prompt into the same
-   tool calls, requires `ANTHROPIC_API_KEY` in the Gateway process's environment, and — unlike
-   everything else in this section — is **not** covered by an automated test or a Playwright pass:
-   it's wired and typechecks, but hasn't been separately browser-verified.
+   tool calls. The SDK shells out to a local `claude` CLI by default, so this needs either that CLI
+   installed and authenticated on the Gateway host, or `ANTHROPIC_API_KEY` set in its environment if
+   not — the plugin manifest's claim that the env var is required is only half the story.
+
+   **Browser-verified** (manual run, not yet an automated Playwright test): with the Gateway/vendor
+   mock/dashboard all running and a `robot_pilot` token minted the same way
+   `tests/gateway-integration.test.js` does, sending "stand up, then move forward 2 meters" through
+   the chat box produced real `get_robot_state`/`stand`/`move_to` tool calls, and the `Robot` page's
+   `Position` telemetry updated from `0.00, 0.00` to `2.00, 0.00` — the dispatch path from chat
+   prompt to mock-robot pose change is real, not just wired. This pass also caught and fixed a bug:
+   `useRobotChat`'s idle-state query passed `queryFn: undefined` instead of TanStack Query v5's
+   `skipToken`, which logged a console error on every page load, not just during a chat run (fixed
+   in `fork-mdk-prv`'s `2d5d33e8`).
 
 ### Known, documented gap: write-action dispatch
 
