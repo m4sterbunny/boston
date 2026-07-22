@@ -1,7 +1,7 @@
 {
   "name": "@tetherto/mdk-plugin-boston-robot",
   "version": "0.1.0",
-  "description": "Boston robot demo: read-only Gateway route over the real Spot Worker's telemetry. Motion is submitted and approved through MDK's built-in approval-gated /auth/actions surface, not a custom route - see docs/guides/gateway/write-actions.md.",
+  "description": "Boston robot demo. robot.state is a read-only Gateway route over the real Spot Worker's telemetry. MDK's built-in approval-gated /auth/actions surface (robot_pilot submits, robot_approver votes) remains the real write path and is untouched by this plugin - see docs/guides/gateway/write-actions.md. The robot.demo.* routes below are a SEPARATE, demo-only write path: they dispatch straight to a directly-connected device (bypassing Kernel's ActionsService/approval-vote flow entirely) for the chat/pause/cancel/reset controls on the dashboard. They do not fix or route through the documented gap in the real approval bridge (HANDOFF.md) - that infrastructure is a separate, larger piece of work.",
   "routes": [
     {
       "id": "robot.state",
@@ -18,9 +18,137 @@
           "400": { "description": "MDK client unavailable." }
         }
       },
-      "description": "Pulls the registered Spot Worker's telemetry via the MDK protocol client. Any authenticated caller may read state (no permissions array - matches the existing site-hashrate plugin convention, since Gateway's capCheck always requires generic write capability whenever a permissions array is declared, even for a read-only route); only actions:w + robot:w callers may submit or vote on motion (enforced by Kernel's action-approver flow, not this route).",
+      "description": "Pulls the registered Spot Worker's telemetry via the MDK protocol client. Any authenticated caller may read state (no permissions array - matches the existing site-hashrate plugin convention, since Gateway's capCheck always requires generic write capability whenever a permissions array is declared, even for a read-only route); only actions:w + robot:w callers may submit or vote on motion through the real approval surface (enforced by Kernel's action-approver flow, not this route).",
       "constraints": ["Requires the MDK client to be connected to a Kernel instance with the spot-1 Worker registered."],
       "errors": ["ERR_MDK_CLIENT_UNAVAILABLE", "ERR_DEVICE_NOT_FOUND"],
+      "safety": "read-only"
+    },
+    {
+      "id": "robot.demo.command",
+      "handler": "./controllers/robot-demo-command.js",
+      "auth": true,
+      "permissions": ["robot:w"],
+      "http": {
+        "method": "POST",
+        "path": "/api/robot/demo/command",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["command"],
+                "properties": {
+                  "command": { "type": "string", "enum": ["moveTo", "stand", "sit", "stop", "pause", "resume", "reset"] },
+                  "params": { "type": "object" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Resulting Spot telemetry snapshot after the command runs.", "content": { "application/json": { "schema": { "type": "object" } } } },
+          "400": { "description": "Unknown command, invalid params, or the demo device is unavailable." }
+        }
+      },
+      "description": "Demo-only write route: dispatches straight to a directly-connected device via the same spot/plugin/src/commands/*.js handlers the real Worker uses (same bounds/safety checks, just skipping Kernel/ActionsService/the approval vote). permissions:[\"robot:w\"] requires the same capability robot_pilot/robot_approver already carry - this bypasses the approval WORKFLOW, not RBAC.",
+      "constraints": ["Requires the operator's token to carry actions:w + robot:w (e.g. the robot_pilot role)."],
+      "errors": ["ERR_UNKNOWN_COMMAND", "ERR_INVALID_MOVE", "ERR_UNSAFE_STATE", "ERR_STALE_TELEMETRY", "ERR_NO_ACTIVE_COMMAND", "ERR_NOT_PAUSED", "ERR_DEMO_RUNTIME_UNAVAILABLE"],
+      "safety": "motion-write"
+    },
+    {
+      "id": "robot.demo.pause",
+      "handler": "./controllers/robot-demo-pause.js",
+      "auth": true,
+      "permissions": ["robot:w"],
+      "http": {
+        "method": "POST",
+        "path": "/api/robot/demo/pause",
+        "responses": { "200": { "description": "Resulting Spot telemetry snapshot.", "content": { "application/json": { "schema": { "type": "object" } } } } }
+      },
+      "description": "Freezes the active command in place. Not approval-gated: the ability to halt instantly is itself a safety property.",
+      "errors": ["ERR_NO_ACTIVE_COMMAND", "ERR_UNSAFE_STATE", "ERR_STALE_TELEMETRY", "ERR_DEMO_RUNTIME_UNAVAILABLE"],
+      "safety": "motion-write"
+    },
+    {
+      "id": "robot.demo.resume",
+      "handler": "./controllers/robot-demo-resume.js",
+      "auth": true,
+      "permissions": ["robot:w"],
+      "http": {
+        "method": "POST",
+        "path": "/api/robot/demo/resume",
+        "responses": { "200": { "description": "Resulting Spot telemetry snapshot.", "content": { "application/json": { "schema": { "type": "object" } } } } }
+      },
+      "description": "Continues a frozen command toward its original goal from the current pose.",
+      "errors": ["ERR_NOT_PAUSED", "ERR_UNSAFE_STATE", "ERR_STALE_TELEMETRY", "ERR_DEMO_RUNTIME_UNAVAILABLE"],
+      "safety": "motion-write"
+    },
+    {
+      "id": "robot.demo.cancel",
+      "handler": "./controllers/robot-demo-cancel.js",
+      "auth": true,
+      "permissions": ["robot:w"],
+      "http": {
+        "method": "POST",
+        "path": "/api/robot/demo/cancel",
+        "responses": { "200": { "description": "Resulting Spot telemetry snapshot.", "content": { "application/json": { "schema": { "type": "object" } } } } }
+      },
+      "description": "Immediately stops the active command. Reuses the same stop command real motion writes use.",
+      "errors": ["ERR_DEMO_RUNTIME_UNAVAILABLE"],
+      "safety": "motion-write"
+    },
+    {
+      "id": "robot.demo.reset",
+      "handler": "./controllers/robot-demo-reset.js",
+      "auth": true,
+      "permissions": ["robot:w"],
+      "http": {
+        "method": "POST",
+        "path": "/api/robot/demo/reset",
+        "responses": { "200": { "description": "Resulting Spot telemetry snapshot.", "content": { "application/json": { "schema": { "type": "object" } } } } }
+      },
+      "description": "Administrative reset to a ready-to-drive default (pose at origin, battery full, all faults clear). Not a motion command; not approval-gated.",
+      "errors": ["ERR_DEMO_RUNTIME_UNAVAILABLE"],
+      "safety": "administrative"
+    },
+    {
+      "id": "robot.demo.chat.start",
+      "handler": "./controllers/robot-demo-chat-start.js",
+      "auth": true,
+      "permissions": ["robot:w"],
+      "http": {
+        "method": "POST",
+        "path": "/api/robot/demo/chat",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": { "type": "object", "required": ["prompt"], "properties": { "prompt": { "type": "string" } } }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "The new run's id - poll robot.demo.chat.events with it.", "content": { "application/json": { "schema": { "type": "object" } } } }
+        }
+      },
+      "description": "Starts a Claude Agent SDK run (fire-and-forget) that translates the natural-language prompt into a sequence of robot.demo.command-equivalent tool calls, driving the robot directly through the same demo-only dispatch path. Requires ANTHROPIC_API_KEY in the Gateway process's environment.",
+      "constraints": ["Requires the operator's token to carry actions:w + robot:w (e.g. the robot_pilot role)."],
+      "errors": ["ERR_INVALID_PROMPT", "ERR_DEMO_RUNTIME_UNAVAILABLE"],
+      "safety": "motion-write"
+    },
+    {
+      "id": "robot.demo.chat.events",
+      "handler": "./controllers/robot-demo-chat-events.js",
+      "auth": true,
+      "permissions": ["robot:w"],
+      "http": {
+        "method": "GET",
+        "path": "/api/robot/demo/chat/{runId}/events",
+        "responses": {
+          "200": { "description": "Buffered events since the given cursor, plus whether the run is done.", "content": { "application/json": { "schema": { "type": "object" } } } }
+        }
+      },
+      "description": "Polls the buffered, normalized tool-call/text/result log for one chat run - this IS the live 'translation' log; there is no separate upfront plan. Polling rather than a raw stream: the plugin system's controllers never get raw reply access (see the top-level description above).",
+      "errors": ["ERR_RUN_NOT_FOUND"],
       "safety": "read-only"
     }
   ]

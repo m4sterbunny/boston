@@ -19,6 +19,7 @@ import threading
 import time
 import uuid
 from concurrent import futures
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import grpc
 
@@ -32,6 +33,7 @@ from bosdyn.api import (
     robot_id_pb2, robot_id_service_pb2_grpc,
     geometry_pb2,
 )
+from bosdyn.api.spot import robot_command_pb2 as spot_command_pb2
 from bosdyn.client import frame_helpers
 
 sys.path.insert(0, os.path.dirname(__file__))
@@ -273,7 +275,30 @@ class RobotCommandServicer(robot_command_service_pb2_grpc.RobotCommandServiceSer
                 point = traj.points[-1].pose if traj.points else None
                 if point is None:
                     raise SafetyError('ERR_INVALID_MOVE')
-                self._state.move_to(point.position.x, point.position.y, speed=0.4, expires_in_s=10.0)
+                # Real SE2TrajectoryCommand goals are (x, y, angle) together:
+                # SE2Pose carries angle as a plain scalar field (unlike SE3Pose's
+                # quaternion rotation used in RobotStateServicer.GetRobotState),
+                # so whatever goal_heading the sidecar's
+                # synchro_se2_trajectory_point_command sent round-trips as-is.
+                # speed/angular_speed come from the real optional MobilityParams
+                # vel_limit.max_vel field (packed as an Any on mobility.params) -
+                # this is genuinely how a real bosdyn caller controls trajectory
+                # speed, not a mock-only convenience. expires_in_s stays a fixed
+                # pragmatic default: real bosdyn derives it from end_time on the
+                # trajectory command's header, which sidecar/spot_adapter.py
+                # does not currently set - a smaller, separate scope decision
+                # than speed/heading, in the same documented spirit as this
+                # file's Estop/Power-service skip.
+                speed, angular_speed = 0.4, 0.5
+                if mobility.HasField('params'):
+                    params = spot_command_pb2.MobilityParams()
+                    if mobility.params.Unpack(params) and params.HasField('vel_limit'):
+                        max_vel = params.vel_limit.max_vel
+                        speed = math.hypot(max_vel.linear.x, max_vel.linear.y) or speed
+                        angular_speed = abs(max_vel.angular) or angular_speed
+                self._state.move_to(
+                    point.position.x, point.position.y, speed=speed, expires_in_s=10.0,
+                    heading=point.angle, angular_speed=angular_speed)
             else:
                 response.status = robot_command_pb2.RobotCommandResponse.STATUS_UNSUPPORTED
                 response.message = f'ERR_UNSUPPORTED_COMMAND: {which}'
@@ -319,10 +344,45 @@ def _start_ticker(state, interval_s=0.1):
     return stop_event
 
 
-def serve(host='127.0.0.1', port=4443, state=None):
+def _make_admin_reset_handler(state):
+    # Deliberately NOT part of the bosdyn .proto service surface - reset has
+    # zero real-Spot equivalent (no RPC un-does a battery/pose/fault state
+    # back to factory defaults), so it's a plain HTTP admin endpoint
+    # alongside the gRPC server instead of a fake RPC bolted onto real
+    # bosdyn services. Same deliberate-scope-decision spirit as this file's
+    # Estop/Power-service skip (see the module docstring).
+    class AdminHandler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            if self.path != '/admin/reset':
+                self.send_response(404)
+                self.end_headers()
+                return
+            state.reset()
+            body = b'{"ok":true}'
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format, *args):
+            pass  # quiet - the gRPC server's own logging covers this process
+
+    return AdminHandler
+
+
+def _start_admin_server(state, host='127.0.0.1', port=4444):
+    httpd = ThreadingHTTPServer((host, port), _make_admin_reset_handler(state))
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    return httpd
+
+
+def serve(host='127.0.0.1', port=4443, admin_port=4444, state=None):
     state = state or RobotSafetyState()
     cert, key = ensure_cert(common_name=host)
     ticker_stop = _start_ticker(state)
+    admin_httpd = _start_admin_server(state, host=host, port=admin_port)
 
     server = grpc.server(futures.ThreadPoolExecutor(max_workers=8))
     auth_service_pb2_grpc.add_AuthServiceServicer_to_server(AuthServicer(state), server)
@@ -341,6 +401,7 @@ def serve(host='127.0.0.1', port=4443, state=None):
 
     def stop(grace):
         ticker_stop.set()
+        admin_httpd.shutdown()
         return original_stop(grace)
 
     server.stop = stop
@@ -349,8 +410,10 @@ def serve(host='127.0.0.1', port=4443, state=None):
 
 if __name__ == '__main__':
     port = int(os.environ.get('BOSDYN_MOCK_PORT', 4443))
-    server, state = serve(port=port)
+    admin_port = int(os.environ.get('BOSDYN_MOCK_ADMIN_PORT', 4444))
+    server, state = serve(port=port, admin_port=admin_port)
     print(f'bosdyn-protocol mock Spot listening on {port} (cert: {CERT_PATH})')
+    print(f'admin (non-bosdyn) reset endpoint listening on {admin_port}')
     try:
         server.wait_for_termination()
     except KeyboardInterrupt:

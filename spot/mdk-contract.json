@@ -17,13 +17,17 @@
       { "name": "estop_clear", "type": "boolean", "handler": "src/telemetry/estop-clear.js", "description": "Whether the robot software safety stop permits motor operation." },
       { "name": "lease_valid", "type": "boolean", "handler": "src/telemetry/lease-valid.js", "description": "Whether the controller owns a current body lease." },
       { "name": "active_command", "type": "object", "handler": "src/telemetry/active-command.js", "description": "Active command and its expiry, or null." },
-      { "name": "telemetry_age_ms", "type": "number", "unit": "ms", "handler": "src/telemetry/telemetry-age.js", "description": "Age of the last controller state update." }
+      { "name": "telemetry_age_ms", "type": "number", "unit": "ms", "handler": "src/telemetry/telemetry-age.js", "description": "Age of the last controller state update." },
+      { "name": "paused", "type": "boolean", "handler": "src/telemetry/paused.js", "description": "Whether the active command is frozen in place awaiting resume." }
     ],
     "commands": [
-      { "name": "moveTo", "handler": "src/commands/move-to.js", "description": "Move to a bounded 2D goal. Only Kernel may dispatch this command after approval.", "constraints": "Goal coordinates are within +/-10m, speed is 0.1-0.5m/s, and expiry is at most 10 seconds.", "params": [{ "name": "x", "type": "number", "min": -10, "max": 10 }, { "name": "y", "type": "number", "min": -10, "max": 10 }, { "name": "speed", "type": "number", "min": 0.1, "max": 0.5 }, { "name": "expiresInMs", "type": "number", "min": 100, "max": 10000 }] },
+      { "name": "moveTo", "handler": "src/commands/move-to.js", "description": "Move to a bounded 2D goal, matching a real SE2TrajectoryCommand: x, y, and heading interpolate together toward the goal. heading is optional (radians; 0 faces +x; positive is counter-clockwise, i.e. 'turn left'; omit to keep the current heading - a pure translation). angularSpeed is optional (defaults to 0.5 rad/s). Only Kernel may dispatch this command after approval.", "constraints": "Goal coordinates are within +/-10m, speed is 0.1-0.5m/s, angularSpeed (if given) is 0.1-1.0rad/s, and expiry is at most 10 seconds.", "params": [{ "name": "x", "type": "number", "min": -10, "max": 10 }, { "name": "y", "type": "number", "min": -10, "max": 10 }, { "name": "heading", "type": "number", "description": "Optional, radians; omit to keep current heading." }, { "name": "angularSpeed", "type": "number", "min": 0.1, "max": 1.0, "description": "Optional, defaults to 0.5 rad/s." }, { "name": "speed", "type": "number", "min": 0.1, "max": 0.5 }, { "name": "expiresInMs", "type": "number", "min": 100, "max": 10000 }] },
       { "name": "stop", "handler": "src/commands/stop.js", "description": "Immediately stop mock movement.", "params": [] },
       { "name": "stand", "handler": "src/commands/stand.js", "description": "Mark the mock motors ready after all safety checks pass.", "params": [] },
-      { "name": "sit", "handler": "src/commands/sit.js", "description": "Stop and sit the mock robot.", "params": [] }
+      { "name": "sit", "handler": "src/commands/sit.js", "description": "Stop and sit the mock robot.", "params": [] },
+      { "name": "pause", "handler": "src/commands/pause.js", "description": "Freeze the active command in place. Immediate, not approval-gated - halting is itself a safety property.", "params": [] },
+      { "name": "resume", "handler": "src/commands/resume.js", "description": "Continue the frozen command toward its original goal from the current pose. Immediate, not approval-gated.", "params": [] },
+      { "name": "reset", "handler": "src/commands/reset.js", "description": "Administrative reset to a ready-to-drive default (pose at origin, battery full, all faults clear). Not a motion command; immediate, not approval-gated.", "params": [] }
     ],
     "health": { "supportedStates": ["OK", "DEGRADED", "OFFLINE"] },
     "errors": {
@@ -32,7 +36,9 @@
       "ERR_KERNEL_UNAVAILABLE": "Kernel controller is unavailable; motion is denied.",
       "ERR_COMMAND_EXPIRED": "The command expired before completion.",
       "ERR_NOT_KERNEL": "Only the Kernel controller may dispatch robot commands.",
-      "ERR_INVALID_MOVE": "Move target, speed, or expiry is outside the allowed safety bounds."
+      "ERR_INVALID_MOVE": "Move target, speed, or expiry is outside the allowed safety bounds.",
+      "ERR_NO_ACTIVE_COMMAND": "pause was called with no active command to freeze.",
+      "ERR_NOT_PAUSED": "resume was called while not paused."
     }
   }
 }

@@ -18,7 +18,10 @@ function createClient ({ baseUrl, timeoutMs = 3000 }) {
     moveTo: params => call('/v1/move-to', { method: 'POST', body: JSON.stringify(params) }),
     stop: () => call('/v1/stop', { method: 'POST' }),
     stand: () => call('/v1/stand', { method: 'POST' }),
-    sit: () => call('/v1/sit', { method: 'POST' })
+    sit: () => call('/v1/sit', { method: 'POST' }),
+    pause: () => call('/v1/pause', { method: 'POST' }),
+    resume: () => call('/v1/resume', { method: 'POST' }),
+    reset: () => call('/v1/reset', { method: 'POST' })
   }
 }
 

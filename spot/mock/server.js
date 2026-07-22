@@ -26,6 +26,9 @@ function createServer ({ host = '127.0.0.1', port = 4210, robot = new MockRobot(
       if (req.method === 'POST' && req.url === '/v1/stop') { robot.stop('device_stop'); return send(res, 200, robot.snapshot()) }
       if (req.method === 'POST' && req.url === '/v1/stand') return send(res, 200, robot.stand(robot.controllerId))
       if (req.method === 'POST' && req.url === '/v1/sit') return send(res, 200, robot.sit(robot.controllerId))
+      if (req.method === 'POST' && req.url === '/v1/pause') return send(res, 200, robot.pause(robot.controllerId))
+      if (req.method === 'POST' && req.url === '/v1/resume') return send(res, 200, robot.resume(robot.controllerId))
+      if (req.method === 'POST' && req.url === '/v1/reset') return send(res, 200, robot.reset())
       return send(res, 404, { ok: false, error: 'ERR_NOT_FOUND' })
     } catch (err) {
       return send(res, 409, { ok: false, error: err.code || err.message })

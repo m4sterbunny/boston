@@ -7,14 +7,26 @@ const { startBostonGateway } = require('../gateway/host')
 const vendorMock = require('../spot/mock/server')
 
 // Kernel/Gateway/hyperswarm leave sockets open that node:test won't wait out
-// forever; each test file runs in its own subprocess, so exiting once every
-// test in *this* file has passed is safe and doesn't affect other files.
-after(() => { process.exit(0) })
+// forever; each test file runs in its own subprocess, so forcing an exit once
+// this file's tests settle is safe and doesn't affect other files. Must defer
+// by one tick (setImmediate) rather than exiting synchronously here: node:test
+// finalizes pass/fail state and process.exitCode in its own process.on('exit')
+// listener, which only runs during an exit already in progress - an immediate
+// process.exit(0) races ahead of that listener and silently reports every
+// test as passing regardless of what actually happened. Verified empirically:
+// synchronous process.exit(0) prints "pass 1/fail 0" and exits 0 even for a
+// deliberately failing assertion; deferring via setImmediate correctly prints
+// the failure and exits 1.
+after(() => { setImmediate(() => process.exit(process.exitCode ?? 0)) })
 
 async function api (baseUrl, token, path, options = {}) {
   const res = await fetch(baseUrl + path, {
     ...options,
-    headers: { 'content-type': 'application/json', ...(token ? { authorization: 'Bearer ' + token } : {}), ...(options.headers || {}) }
+    headers: {
+      ...(options.body ? { 'content-type': 'application/json' } : {}),
+      ...(token ? { authorization: 'Bearer ' + token } : {}),
+      ...(options.headers || {})
+    }
   })
   const body = await res.json().catch(() => null)
   return { status: res.status, body }
@@ -88,4 +100,48 @@ test('RBAC-gated read + write-permission gate work through the real Gateway/Kern
     method: 'POST', body: JSON.stringify({ query: {}, action: 'stand', params: [] })
   })
   assert.notEqual(pilotSubmit.status, 400, 'pilot passes the write-permission gate the viewer failed')
+
+  // Demo-only write path (gateway-plugin's robot.demo.* routes): unlike the
+  // real /auth/actions/* surface above, these actually reach the mock robot -
+  // this is the first test in the repo proving a Gateway-originated write
+  // moves the robot, since the real approval bridge silently no-ops (see the
+  // long comment above and HANDOFF.md's documented gap).
+  const viewerCommand = await api(baseUrl, viewerToken, '/api/robot/demo/command', {
+    method: 'POST', body: JSON.stringify({ command: 'stand' })
+  })
+  assert.equal(viewerCommand.status, 401, 'viewer lacks robot:w, so the demo dispatch route rejects them')
+
+  const stand = await api(baseUrl, pilotToken, '/api/robot/demo/command', {
+    method: 'POST', body: JSON.stringify({ command: 'stand' })
+  })
+  assert.equal(stand.status, 200, 'pilot can stand the robot through the demo dispatch route')
+  assert.equal(stand.body.seated, false)
+
+  const moveTo = await api(baseUrl, pilotToken, '/api/robot/demo/command', {
+    method: 'POST',
+    body: JSON.stringify({ command: 'moveTo', params: { x: 2, y: 0, speed: 0.5, expiresInMs: 5000 } })
+  })
+  assert.equal(moveTo.status, 200)
+  assert.ok(moveTo.body.active_command, 'the mock robot actually has an active command now')
+
+  await new Promise(resolve => setTimeout(resolve, 500))
+  const paused = await api(baseUrl, pilotToken, '/api/robot/demo/pause', { method: 'POST' })
+  assert.equal(paused.status, 200)
+  assert.equal(paused.body.paused, true)
+  const stillMoving = paused.body.pose.x
+  await new Promise(resolve => setTimeout(resolve, 300))
+  const stateWhilePaused = await api(baseUrl, pilotToken, '/api/robot/state')
+  assert.equal(stateWhilePaused.body.pose.x, stillMoving, 'pose does not advance while paused')
+
+  const resumed = await api(baseUrl, pilotToken, '/api/robot/demo/resume', { method: 'POST' })
+  assert.equal(resumed.status, 200)
+  assert.equal(resumed.body.paused, false)
+
+  const cancelled = await api(baseUrl, pilotToken, '/api/robot/demo/cancel', { method: 'POST' })
+  assert.equal(cancelled.status, 200)
+  assert.equal(cancelled.body.active_command, null, 'cancel stops the in-flight command')
+
+  const reset = await api(baseUrl, pilotToken, '/api/robot/demo/reset', { method: 'POST' })
+  assert.equal(reset.status, 200)
+  assert.deepEqual(reset.body.pose, { x: 0, y: 0, heading: 0 }, 'reset returns the robot to its ready-to-drive default')
 })
