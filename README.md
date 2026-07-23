@@ -1,11 +1,20 @@
 # Boston Robot Control on real MDK
 
 MDK controlling a Boston-Dynamics-Spot-like robot through a fail-closed, approval-gated control
-path — built on the real MDK stack (Worker/Kernel/Gateway/RBAC/dashboard), not a simulation of it:
+path — built on the real MDK stack (Worker/Kernel/Gateway/RBAC/dashboard), not a simulation of it.
 
 ```
 mdk-ui dashboard -> real Gateway (OAuth + RBAC) -> real Kernel -> real WorkerRuntime -> sidecar (real bosdyn-client SDK) -> bosdyn-protocol mock / real Spot
 ```
+> 1. spot/plugin/index.js:8 require ('../mdk-contract.json') and puts it in the plugin object as contract, alongside dir (for resolving handler paths) and connect (device-client factory).
+> 2. That plugin object is handed to WorkerRuntime from @tetherto/mdk-worker — specifically mdk-prv/backend/core/mdk-worker/lib/plugin-loader.js:26-39, which validates plugin.contract (must have metadata/capabilities) and eagerly require()s every telemetry/command handler file the contract declares under spot/plugin/src/telemetry/* and spot/plugin/src/commands/*.
+> 3. spot/host/index.js's startSpotWorker() is what actually constructs that WorkerRuntime(plugin, {...}) and calls runtime.start() — this is the process boundary where the contract gets "activated" and registered with Kernel.
+> 4. Two entry points call startSpotWorker:
+>  - node spot/host/run-live.js (via npm run worker:live) — standalone Worker only.
+>  - gateway/host.js's startBostonGateway() (line 32) — boots Kernel + Worker + Gateway together; this is what my dev-gateway.js launcher and npm run mock/gateway/host.js demo path use.
+> 5. Separately, gateway/host.js:44 also calls spotPlugin.connect() directly (bypassing WorkerRuntime/Kernel entirely) to back the demo-only robot.demo.* write routes — same contract-derived command handlers, second connection.
+
+> So in this demo, mdk-contract.json got loaded when dev-gateway.js called startBostonGateway(), which built WorkerRuntime(plugin, ...) for the real Kernel-registered Worker and a second direct spotPlugin.connect() for the chat/demo dispatch path.
 
 See [HANDOFF.md](HANDOFF.md) for exactly what's real and verified vs. still open, and
 [ATTRIBUTION.md](ATTRIBUTION.md) for how this depends on the `mdk-prv` submodule.
